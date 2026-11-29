@@ -1,8 +1,8 @@
 # Token Ledger
 
-An Electron dashboard around `npx ccusage` with:
+An Electron dashboard around [ccusage](https://github.com/ccusage/ccusage) with:
 
-- live Claude Code and Codex plan-limit meters;
+- live Claude Code, Codex, and Gemini (Antigravity) plan-limit meters;
 - daily cost and token charts;
 - per-agent filtering;
 - a polished daily usage table;
@@ -27,24 +27,43 @@ npm run shortcut
 
 Re-run this command if you move the project folder.
 
-The app runs `npx --yes ccusage@20.0.35 daily --json` and the matching
-agent-specific daily commands. Node.js and `npx` must be available on `PATH`.
+The app runs the ccusage 20.0.51 binary that `npm install` puts in
+`node_modules`: `daily --by-agent --json`, one load for every agent, including
+Antigravity conversation directories under `~/.gemini/antigravity` and T3 Code's
+Antigravity ACP provider folders. The first refresh after launch scans the whole
+history. Later refreshes rescan only yesterday and today (`--since`,
+`--single-thread`) and merge them over the cached older days, with a full
+rescan every six hours. Scans run at below-normal priority. If the pinned binary
+is missing, the app falls back to `npx --yes ccusage@20.0.51`. When bumping the
+pin, change both `CCUSAGE_SPEC` in `src/main/ccusage.js` and `package.json`, and
+check that `daily` still accepts `--single-thread`.
 The version is pinned so an upstream regression cannot break the dashboard
 (20.0.21 failed outright on an empty Antigravity conversation database). Older
-pins also miss Codex history, because Codex compresses older rollouts to
-`.jsonl.zst`. See the `CCUSAGE_SPEC` comment in `src/main/ccusage.js` before
-bumping it.
+pins also miss Codex `.jsonl.zst` history and Gemini 4 Neon pricing. See the
+`CCUSAGE_SPEC` comment in `src/main/ccusage.js` before bumping it.
 
 Claude plan limits use the existing CLI sign-in in `~/.claude/.credentials.json`.
 No active terminal session or status-line setup is needed. Codex uses
-`~/.codex/auth.json`. Credentials remain in the main process.
+`~/.codex/auth.json`. Gemini uses the existing Antigravity sign-in stored in
+Windows Credential Manager (`gemini:antigravity`, with `~/.gemini/oauth_creds.json`
+as fallback). Credentials remain in the main process.
+
+When Gemini's access token expires, Token Ledger runs the installed Antigravity
+CLI's `agy models` command to renew the sign-in and reads the new token. It
+checks T3 Code's bundled CLI and then the system PATH. If Gemini quota cannot be
+refreshed, the last reading in `~/.ai-usage/gemini-quota.json` is marked stale
+and excluded from session tracking. AI Usage Widget shares that cache.
 
 Claude polling is limited to once every five minutes, including manual refreshes.
 On HTTP 429, retries back off from five minutes up to one hour and respect longer
 `Retry-After` delays. The cooldown and last successful reading persist in
-`data/claude-polling.json`. Cached readings display their timestamp and next attempt,
+`~/.ai-usage/claude-polling.json`, which is shared with the AI Usage Widget so the
+two apps make one request per interval between them. A reading the widget fetched
+counts as live the first time Token Ledger sees it. Cached readings display their timestamp and next attempt,
 and are not recorded as fresh session checkpoints. Authentication failures clear the
-cached reading. The usage endpoint can still throttle requests; backoff does not
+cached reading. After a new CLI sign-in, the next refresh retries an authentication
+failure immediately. Unchanged credentials and service throttling still respect
+their cooldowns. The usage endpoint can still throttle requests; backoff does not
 guarantee availability.
 
 Five-hour and seven-day session tracking checks the live limits every 10 minutes

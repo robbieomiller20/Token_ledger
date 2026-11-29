@@ -4,6 +4,7 @@ const { app, BrowserWindow, ipcMain, shell } = require("electron");
 const { fetchUsageData } = require("./src/main/ccusage");
 const { createClaudeUsageReader } = require("./src/main/claude-transcript-usage");
 const { fetchRateLimits } = require("./src/main/rate-limits");
+const { writeSharedCost } = require("./src/main/shared-cost");
 const { SessionTracker } = require("./src/main/session-tracker");
 
 app.setName("Token Ledger");
@@ -136,7 +137,7 @@ function schedulePreResetSamples(rateLimits) {
     resetGroups.get(resetAt)[windowType].push(providerId);
   };
 
-  for (const providerId of ["claude", "codex"]) {
+  for (const providerId of ["claude", "codex", "gemini"]) {
     if (rateLimits?.[providerId]?.cached) continue;
     const sessionResetAt = rateLimits?.[providerId]?.windows?.session?.resetsAt;
     const sessionResetTime = new Date(sessionResetAt).getTime();
@@ -255,6 +256,9 @@ async function refreshUsage(
       };
 
       sendToRenderer("usage:updated", latestSnapshot);
+      writeSharedCost(data).catch((error) => {
+        console.warn("Could not share today's cost with the AI Usage Widget:", error.message);
+      });
       captureVerificationScreenshot().catch((error) => {
         console.error("Could not capture verification screenshot:", error);
       });

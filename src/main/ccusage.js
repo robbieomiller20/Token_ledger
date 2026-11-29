@@ -1,4 +1,8 @@
 const { spawn } = require("node:child_process");
+const fsSync = require("node:fs");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
 
 const {
   collectRecoveredRows,
@@ -12,10 +16,60 @@ const COMMAND_TIMEOUT_MS = 2 * 60 * 1000;
 // Pinned deliberately, so a bad upstream release cannot break the dashboard
 // overnight; bump it by hand after checking. 20.0.21 aborted the whole run with
 // `no such table: gen_metadata` when any .db in
-// ~/.gemini/antigravity/conversations/ had no tables. 20.0.35 fixes that, and
-// unlike 20.0.20 it reads the .jsonl.zst files Codex compresses older
-// rollouts into - 20.0.20 saw only the still-uncompressed recent days.
-const CCUSAGE_SPEC = "ccusage@20.0.35";
+// ~/.gemini/antigravity/conversations/ had no tables. 20.0.35 fixed that and
+// added Codex .jsonl.zst history; 20.0.51 also maps and prices Gemini 4 Neon
+// (`model_placeholder_m532`) in Antigravity conversations.
+const CCUSAGE_SPEC = "ccusage@20.0.51";
+
+async function discoverAntigravityDataDirs() {
+  const home = os.homedir();
+  const candidates = [
+    path.join(home, ".gemini", "antigravity"),
+    path.join(home, ".gemini", "antigravity-cli"),
+    path.join(home, ".gemini", "antigravity-ide"),
+    path.join(home, ".gemini", "antigravity-backup"),
+    path.join(home, ".gemini", "antigravity-acp"),
+    path.join(home, ".config", "antigravity"),
+  ];
+
+  // T3 Code stores Antigravity ACP conversation DBs under
+  // ~/.t3/userdata/providers/antigravity/<hash>/antigravity-acp.
+  const t3ProvidersRoot = path.join(home, ".t3", "userdata", "providers", "antigravity");
+  try {
+    const entries = await fs.readdir(t3ProvidersRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        candidates.push(path.join(t3ProvidersRoot, entry.name, "antigravity-acp"));
+      }
+    }
+  } catch {}
+
+  if (process.env.ANTIGRAVITY_DATA_DIR) {
+    candidates.unshift(
+      ...process.env.ANTIGRAVITY_DATA_DIR.split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+    );
+  }
+
+  const existing = [];
+  const seen = new Set();
+  for (const dir of candidates) {
+    const key = path.resolve(dir).toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+    try {
+      const stat = await fs.stat(dir);
+      if (stat.isDirectory()) {
+        seen.add(key);
+        existing.push(dir);
+      }
+    } catch {}
+  }
+
+  return existing;
+}
 
 function stripAnsi(value) {
   return value.replace(
@@ -37,14 +91,53 @@ function parseJsonOutput(stdout) {
   return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
 }
 
+// The native binary ships in a per-platform package that `ccusage` (pinned in
+// package.json) installs. Running it directly skips npx, which cost ~2.5
+// CPU-seconds, ~2.5 s and seven extra processes on every call. If it is missing
+// or its version drifted from CCUSAGE_SPEC, fall back to npx so the pin holds.
+let nativeBinary;
+
+function findNativeBinary() {
+  if (nativeBinary !== undefined) {
+    return nativeBinary;
+  }
+  nativeBinary = null;
+  const packageName = `@ccusage/ccusage-${process.platform}-${process.arch}`;
+  try {
+    const manifestPath = require.resolve(`${packageName}/package.json`);
+    const { version } = require(manifestPath);
+    const binary = path.join(
+      path.dirname(manifestPath),
+      "bin",
+      process.platform === "win32" ? "ccusage.exe" : "ccusage",
+    );
+    if (`ccusage@${version}` === CCUSAGE_SPEC && fsSync.existsSync(binary)) {
+      nativeBinary = binary;
+    } else {
+      console.warn(`Installed ${packageName}@${version} does not match ${CCUSAGE_SPEC}; using npx.`);
+    }
+  } catch {
+    console.warn(`${packageName} is not installed; using npx. Run npm install.`);
+  }
+  return nativeBinary;
+}
+
+function ccusageCommand(args) {
+  const fullArgs = [...args, "--json", "--no-color"];
+  const binary = findNativeBinary();
+  if (binary) {
+    return { executable: binary, commandArgs: fullArgs };
+  }
+  const npxArgs = ["--yes", CCUSAGE_SPEC, ...fullArgs];
+  if (process.platform === "win32") {
+    return { executable: "cmd.exe", commandArgs: ["/d", "/s", "/c", `npx.cmd ${npxArgs.join(" ")}`] };
+  }
+  return { executable: "npx", commandArgs: npxArgs };
+}
+
 function runCcusage(args, { env: extraEnv } = {}) {
   return new Promise((resolve, reject) => {
-    const npxArgs = ["--yes", CCUSAGE_SPEC, ...args, "--json", "--no-color"];
-    const isWindows = process.platform === "win32";
-    const executable = isWindows ? "cmd.exe" : "npx";
-    const commandArgs = isWindows
-      ? ["/d", "/s", "/c", `npx.cmd ${npxArgs.join(" ")}`]
-      : npxArgs;
+    const { executable, commandArgs } = ccusageCommand(args);
     const child = spawn(
       executable,
       commandArgs,
@@ -58,6 +151,13 @@ function runCcusage(args, { env: extraEnv } = {}) {
         },
       },
     );
+
+    // Scans read gigabytes of logs; let games and foreground apps win the CPU.
+    if (child.pid) {
+      try {
+        os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+      } catch {}
+    }
 
     let stdout = "";
     let stderr = "";
@@ -86,7 +186,7 @@ function runCcusage(args, { env: extraEnv } = {}) {
       clearTimeout(timeout);
       reject(
         new Error(
-          `Could not start npx. Make sure Node.js is installed and on PATH. ${error.message}`,
+          `Could not start ccusage (${executable}). Run npm install, or make sure Node.js is on PATH. ${error.message}`,
         ),
       );
     });
@@ -215,23 +315,6 @@ function normalizeReport(report, agent) {
   };
 }
 
-function discoverAgents(report) {
-  const agents = new Set();
-
-  for (const row of report.daily || []) {
-    for (const agent of row.metadata?.agents || []) {
-      if (/^[a-z0-9-]+$/i.test(agent)) {
-        agents.add(agent.toLowerCase());
-      }
-    }
-    if (row.agent && row.agent !== "all" && /^[a-z0-9-]+$/i.test(row.agent)) {
-      agents.add(row.agent.toLowerCase());
-    }
-  }
-
-  return [...agents].sort();
-}
-
 // ccusage 20.0.20 could not deserialize records whose usage.iterations[]
 // carries "model": null, and dropped them silently - which hid essentially all
 // claude-fable-5-1 usage. 20.0.35 counts them, but the probe stays: it runs
@@ -277,30 +360,93 @@ async function recoverSkippedUsage(aggregate, agents, warnings) {
   return mergeRecoveredRows(aggregate, rows, "all");
 }
 
-async function fetchUsageData() {
+// One `daily --by-agent` load replaces the old aggregate run plus one run per
+// agent, which read every log twice. A full history scan cost ~41 CPU-seconds,
+// so after the first one only yesterday and today are rescanned (--since skips
+// files untouched since then: ~4.5 CPU-seconds single-threaded) and merged over
+// the cached older days. All-time totals stay exact, which the session tracker
+// relies on. A periodic full rescan picks up anything that changed in old logs.
+const FULL_RESCAN_MS = 6 * 60 * 60 * 1000;
+let dailyCache = null;
+let inflightFetch = null;
+
+function rowDate(row) {
+  return row.date || row.period || "";
+}
+
+function localDay(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return { dashed: `${year}-${month}-${day}`, compact: `${year}${month}${day}` };
+}
+
+async function loadDailyRows(runOptions, now = new Date()) {
+  if (!dailyCache || now.getTime() - dailyCache.fullScanAt >= FULL_RESCAN_MS) {
+    // The first scan runs on every core so the dashboard fills quickly; later
+    // full rescans happen while the PC is in use, so they stay on one thread.
+    // --single-thread is documented for `claude daily` only; recheck on bumps.
+    const args = dailyCache ? ["daily", "--by-agent", "--single-thread"] : ["daily", "--by-agent"];
+    const report = await runCcusage(args, runOptions);
+    const rows = Array.isArray(report.daily) ? report.daily : [];
+    dailyCache = {
+      rowsByPeriod: new Map(rows.filter(rowDate).map((row) => [rowDate(row), row])),
+      fullScanAt: now.getTime(),
+    };
+    return [...dailyCache.rowsByPeriod.values()];
+  }
+
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const since = localDay(yesterday);
+  const report = await runCcusage(
+    ["daily", "--by-agent", "--single-thread", "--since", since.compact],
+    runOptions,
+  );
+  for (const period of [...dailyCache.rowsByPeriod.keys()]) {
+    if (period >= since.dashed) {
+      dailyCache.rowsByPeriod.delete(period);
+    }
+  }
+  for (const row of Array.isArray(report.daily) ? report.daily : []) {
+    if (rowDate(row) >= since.dashed) {
+      dailyCache.rowsByPeriod.set(rowDate(row), row);
+    }
+  }
+  return [...dailyCache.rowsByPeriod.values()];
+}
+
+function splitRowsByAgent(rows) {
+  const byAgent = new Map();
+  for (const row of rows) {
+    for (const agentRow of row.agents || []) {
+      const name = String(agentRow.agent || "").toLowerCase();
+      if (!/^[a-z0-9-]+$/.test(name) || name === "all") {
+        continue;
+      }
+      if (!byAgent.has(name)) {
+        byAgent.set(name, []);
+      }
+      byAgent.get(name).push({ ...agentRow, period: rowDate(row) });
+    }
+  }
+  return byAgent;
+}
+
+async function collectUsageData() {
   const startedAt = Date.now();
-  const aggregateRaw = await runCcusage(["daily", "--breakdown"]);
-  let aggregate = normalizeReport(aggregateRaw, "all");
-  const activeAgents = discoverAgents(aggregateRaw);
+  const antigravityDirs = await discoverAntigravityDataDirs();
+  const runOptions = antigravityDirs.length
+    ? { env: { ANTIGRAVITY_DATA_DIR: antigravityDirs.join(",") } }
+    : {};
+  const rows = await loadDailyRows(runOptions);
+  let aggregate = normalizeReport({ daily: rows }, "all");
   const warnings = [];
   const agents = {};
 
-  const agentResults = await Promise.allSettled(
-    activeAgents.map(async (agent) => {
-      const report = await runCcusage([agent, "daily", "--breakdown"]);
-      return [agent, normalizeReport(report, agent)];
-    }),
-  );
-
-  agentResults.forEach((result, index) => {
-    const agent = activeAgents[index];
-    if (result.status === "fulfilled") {
-      const [name, report] = result.value;
-      agents[name] = report;
-    } else {
-      warnings.push(`${agent}: ${result.reason.message}`);
-    }
-  });
+  const byAgent = splitRowsByAgent(rows);
+  for (const name of [...byAgent.keys()].sort()) {
+    agents[name] = normalizeReport({ daily: byAgent.get(name) }, name);
+  }
 
   aggregate = await recoverSkippedUsage(aggregate, agents, warnings);
 
@@ -309,12 +455,23 @@ async function fetchUsageData() {
     agents,
     warnings,
     durationMs: Date.now() - startedAt,
-    sourceCommand: `npx ${CCUSAGE_SPEC} daily --breakdown --json`,
+    sourceCommand: `${CCUSAGE_SPEC} daily --by-agent --json`,
   };
 }
 
+// A refresh and the app-close checkpoint can ask at the same time; share one
+// scan rather than run two and race on the cache.
+function fetchUsageData() {
+  if (!inflightFetch) {
+    inflightFetch = collectUsageData().finally(() => {
+      inflightFetch = null;
+    });
+  }
+  return inflightFetch;
+}
+
 module.exports = {
-  discoverAgents,
+  discoverAntigravityDataDirs,
   fetchUsageData,
   normalizeReport,
   parseJsonOutput,

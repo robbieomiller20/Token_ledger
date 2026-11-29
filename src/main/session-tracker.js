@@ -501,6 +501,8 @@ function flattenUsage(record) {
   };
 }
 
+const TRACKED_PROVIDERS = ["claude", "codex", "gemini"];
+
 function initialState() {
   return {
     version: 5,
@@ -511,6 +513,7 @@ function initialState() {
     providers: {
       claude: { active: null, weeklyActive: null, lastError: null },
       codex: { active: null, weeklyActive: null, lastError: null },
+      gemini: { active: null, weeklyActive: null, lastError: null },
     },
     completedSessions: [],
     completedWeeklySessions: [],
@@ -549,7 +552,7 @@ function removeResetTimeOnlySessions(state) {
     (record) => !falseIds.has(record.id),
   );
 
-  for (const providerId of ["claude", "codex"]) {
+  for (const providerId of TRACKED_PROVIDERS) {
     const records = falseRecords
       .filter((record) => record.provider === providerId)
       .sort((left, right) => parseTime(left.startedAt) - parseTime(right.startedAt));
@@ -590,7 +593,7 @@ function removeResetTimeOnlySessions(state) {
 // Actives saved before usage windows existed: infer where each one's usage
 // starts from the record it continues, if any.
 function addMissingUsageWindowStarts(state) {
-  for (const providerId of ["claude", "codex"]) {
+  for (const providerId of TRACKED_PROVIDERS) {
     const provider = state.providers[providerId];
     for (const [active, records] of [
       [provider.active, state.completedSessions],
@@ -637,6 +640,7 @@ class SessionTracker {
         providers: {
           claude: normalizeProviderState(saved.providers?.claude),
           codex: normalizeProviderState(saved.providers?.codex),
+          gemini: normalizeProviderState(saved.providers?.gemini),
         },
         completedSessions: Array.isArray(saved.completedSessions)
           ? saved.completedSessions
@@ -701,6 +705,15 @@ class SessionTracker {
   }
 
   getProviderTotals(usageData, providerId) {
+    if (providerId === "gemini") {
+      const antigravity = normalizeTotals(usageData?.agents?.antigravity?.totals);
+      const gemini = normalizeTotals(usageData?.agents?.gemini?.totals);
+      const combined = emptyTotals();
+      for (const field of TOKEN_FIELDS) {
+        combined[field] = antigravity[field] + gemini[field];
+      }
+      return combined;
+    }
     return normalizeTotals(usageData?.agents?.[providerId]?.totals);
   }
 
@@ -1298,24 +1311,17 @@ class SessionTracker {
     checkpointProviders = null,
     checkpointTargets = null,
   }) {
-    this.processProvider(
-      "claude",
-      rateLimits?.claude,
-      usageData,
-      sampledAt,
-      source,
-      checkpointTargets,
-      checkpointProviders,
-    );
-    this.processProvider(
-      "codex",
-      rateLimits?.codex,
-      usageData,
-      sampledAt,
-      source,
-      checkpointTargets,
-      checkpointProviders,
-    );
+    for (const providerId of TRACKED_PROVIDERS) {
+      this.processProvider(
+        providerId,
+        rateLimits?.[providerId],
+        usageData,
+        sampledAt,
+        source,
+        checkpointTargets,
+        checkpointProviders,
+      );
+    }
     await this.applyTranscriptUsage();
     this.state.lastCheckAt = sampledAt;
     if (source === "app-close") {
