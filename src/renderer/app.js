@@ -222,7 +222,7 @@ function formatDateTime(value) {
 function formatTime(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
-    return "â€”";
+    return "—";
   }
   return new Intl.DateTimeFormat("en-US", {
     hour: "numeric",
@@ -302,7 +302,7 @@ function escapeHtml(value) {
     .replaceAll("'", "&#039;");
 }
 
-function renderQuotaMeter(window) {
+function renderQuotaMeter(window, stale = false) {
   if (!window) return `<div class="quota-error-copy">Usage window unavailable</div>`;
   const percentage = Math.min(100, Math.max(0, Number(window?.usedPercent) || 0));
   const filledSegments = Math.round(percentage / 10);
@@ -321,7 +321,7 @@ function renderQuotaMeter(window) {
 
   return `
     <div class="quota-window">
-      <span class="quota-window-label">${escapeHtml(window?.label || "â€”")}</span>
+      <span class="quota-window-label">${escapeHtml(window?.label || "—")}</span>
       <div
         class="quota-meter"
         role="progressbar"
@@ -331,20 +331,30 @@ function renderQuotaMeter(window) {
         aria-valuenow="${Math.round(percentage)}"
       >${segments}</div>
       <strong>${Math.round(percentage)}%</strong>
-      <span
+      ${stale ? '<span class="quota-reset">—</span>' : `<span
         class="quota-reset"
         data-reset-at="${escapeHtml(resetAt)}"
         title="${escapeHtml(resetTitle)}"
       >
         <span class="quota-reset-relative">${formatRemaining(resetAt)}</span>
         <small>${escapeHtml(formatExactReset(resetAt))}</small>
-      </span>
+      </span>`}
     </div>
   `;
 }
 
 function providerAction(provider) {
-  return provider.id === "claude" ? "Run claude and sign in" : "Run codex login";
+  if (provider.id === "claude") return "Run claude and sign in";
+  if (provider.id === "gemini") {
+    return provider.error?.code === "missing-credentials" ? "Sign in to Antigravity" : "Re-sign in to Antigravity";
+  }
+  return "Run codex login";
+}
+
+function providerLogo(provider) {
+  if (provider.id === "claude") return "C";
+  if (provider.id === "gemini") return "GEM";
+  return "GPT";
 }
 
 function renderQuotaProvider(provider) {
@@ -358,7 +368,7 @@ function renderQuotaProvider(provider) {
       <article class="quota-card quota-${escapeHtml(provider.id)} has-error">
         <div class="quota-provider">
           <div class="quota-provider-identity">
-            <span class="quota-logo">${provider.id === "claude" ? "C" : "GPT"}</span>
+            <span class="quota-logo">${providerLogo(provider)}</span>
             <div>
               <strong>${escapeHtml(provider.label)}</strong>
               <small>${escapeHtml(provider.detail)}</small>
@@ -368,29 +378,36 @@ function renderQuotaProvider(provider) {
         </div>
         <div class="quota-error-copy">
           <strong>${escapeHtml(detail)}</strong>
-          <small>${escapeHtml(provider.error.message)}</small>
+          ${detail === provider.error.message ? "" : `<small>${escapeHtml(provider.error.message)}</small>`}
         </div>
       </article>
     `;
   }
 
+  const stale = provider.id === "gemini" && provider.failed;
+  const status = stale ? "Stale" : provider.cached ? "Cached" : "Live";
+  const statusClass = stale ? " is-stale" : provider.cached ? "" : " is-live";
+  const readingTime = provider.receivedAt && escapeHtml(new Date(provider.receivedAt).toLocaleString());
+  const readingNote = stale
+    ? `<strong>${escapeHtml(provider.notice)}</strong> · Last received ${readingTime}`
+    : `Last received ${readingTime}${provider.cached ? ` · ${escapeHtml(provider.notice || "Cached reading")}${provider.retryAt ? ` · Next attempt ${escapeHtml(new Date(provider.retryAt).toLocaleString())}` : ""}` : ""}`;
   return `
     <article class="quota-card quota-${escapeHtml(provider.id)}">
       <div class="quota-provider">
         <div class="quota-provider-identity">
-          <span class="quota-logo">${provider.id === "claude" ? "C" : "GPT"}</span>
+          <span class="quota-logo">${providerLogo(provider)}</span>
           <div>
             <strong>${escapeHtml(provider.label)}</strong>
             <small>${escapeHtml(provider.detail)}</small>
           </div>
         </div>
-        <span class="quota-status ${provider.cached ? "" : "is-live"}">${provider.cached ? "Cached" : "Live"}</span>
+        <span class="quota-status${statusClass}">${status}</span>
       </div>
       <div class="quota-windows">
-        ${renderQuotaMeter(provider.windows?.session)}
-        ${renderQuotaMeter(provider.windows?.weekly)}
+        ${renderQuotaMeter(provider.windows?.session, stale)}
+        ${renderQuotaMeter(provider.windows?.weekly, stale)}
       </div>
-      ${provider.receivedAt ? `<small class="quota-reading-note">Last received ${escapeHtml(new Date(provider.receivedAt).toLocaleString())}${provider.cached ? ` · ${escapeHtml(provider.notice || "Cached reading")}${provider.retryAt ? ` · Next attempt ${escapeHtml(new Date(provider.retryAt).toLocaleString())}` : ""}` : ""}</small>` : ""}
+      ${readingTime ? `<small class="quota-reading-note">${readingNote}</small>` : ""}
     </article>
   `;
 }
@@ -401,14 +418,16 @@ function renderRateLimits() {
     return;
   }
 
-  elements.quotaGrid.innerHTML = [
-    renderQuotaProvider(limits.claude),
-    renderQuotaProvider(limits.codex),
-  ].join("");
+  elements.quotaGrid.innerHTML = [limits.claude, limits.codex, limits.gemini]
+    .filter(Boolean)
+    .map(renderQuotaProvider)
+    .join("");
 }
 
 function providerLabel(provider) {
-  return provider === "claude" ? "Claude" : "GPT / Codex";
+  if (provider === "claude") return "Claude";
+  if (provider === "gemini") return "Gemini";
+  return "GPT / Codex";
 }
 
 function renderActiveSessions(tracking) {
@@ -425,7 +444,7 @@ function renderActiveSessions(tracking) {
         <div class="active-session-chip provider-${escapeHtml(session.provider)}">
           <span>${escapeHtml(providerLabel(session.provider))}</span>
           <strong>${Math.round(session.maxFiveHourPercent)}% peak</strong>
-          <small>${roundDisplay(session.sevenDayUsedPercent)}% of 7d added Â· ${session.sampleCount} ${session.sampleCount === 1 ? "sample" : "samples"}</small>
+          <small>${roundDisplay(session.sevenDayUsedPercent)}% of 7d added · ${session.sampleCount} ${session.sampleCount === 1 ? "sample" : "samples"}</small>
         </div>
       `,
     )
@@ -501,7 +520,7 @@ function renderSessionRows(tracking) {
             <span class="session-provider provider-${escapeHtml(session.provider)}">${escapeHtml(providerLabel(session.provider))}</span>
           </td>
           <td class="session-window-cell">
-            <strong>${escapeHtml(formatTime(session.startedAt))}â€“${escapeHtml(formatTime(session.completedAt))}</strong>
+            <strong>${escapeHtml(formatTime(session.startedAt))}–${escapeHtml(formatTime(session.completedAt))}</strong>
             <small title="${escapeHtml(formatDateTime(session.completedAt))}">Ended ${escapeHtml(formatDateTime(session.completedAt))}</small>
           </td>
           <td class="session-stamp-cell">
@@ -605,7 +624,7 @@ function updateTrackingCountdown() {
   const seconds = String(remainingSeconds % 60).padStart(2, "0");
   const preResetAt = new Date(tracking.nextPreResetSampleAt).getTime();
   const preResetCopy = Number.isFinite(preResetAt)
-    ? ` Â· boundary stamp ${formatDateTime(tracking.nextPreResetSampleAt)}`
+    ? ` · boundary stamp ${formatDateTime(tracking.nextPreResetSampleAt)}`
     : "";
   elements.trackingNextCheck.textContent = `Next sample in ${minutes}:${seconds}${preResetCopy}`;
 }
@@ -637,7 +656,7 @@ function setRefreshing(refreshing) {
     ? "Refreshing"
     : "Refresh";
   if (refreshing) {
-    elements.refreshStatus.textContent = "Reading ccusage dataâ€¦";
+    elements.refreshStatus.textContent = "Reading ccusage data…";
   }
 }
 
@@ -693,11 +712,11 @@ function renderBalance() {
   elements.balanceCard.classList.toggle("is-deficit", !isPositive);
   elements.balanceCard.classList.toggle("is-surplus", isPositive);
   elements.balanceBadge.textContent = isPositive ? "Positive" : "Negative";
-  elements.balanceAmount.textContent = `${isPositive ? "+" : "âˆ’"}${formatCurrency(
+  elements.balanceAmount.textContent = `${isPositive ? "+" : "−"}${formatCurrency(
     Math.abs(allowance.differenceUSD),
   )}`;
-  elements.balanceFormula.textContent = `${formatCurrency(totalCost)} cost âˆ’ ${formatCurrency(allowance.allowanceUSD)} allowance`;
-  elements.balanceDetail.textContent = `${formatCurrency(allowance.monthlyAmountUSD)} Ã— ${allowance.allowanceMonths} ${allowance.allowanceMonths === 1 ? "month" : "months"} since May 2026`;
+  elements.balanceFormula.textContent = `${formatCurrency(totalCost)} cost − ${formatCurrency(allowance.allowanceUSD)} allowance`;
+  elements.balanceDetail.textContent = `${formatCurrency(allowance.monthlyAmountUSD)} × ${allowance.allowanceMonths} ${allowance.allowanceMonths === 1 ? "month" : "months"} since May 2026`;
   elements.gaugePercent.textContent = `${Math.round(usagePercent)}%`;
   elements.balanceGauge.style.setProperty("--gauge", `${ringPercent * 3.6}deg`);
   elements.balanceGauge.style.setProperty(
@@ -1162,7 +1181,7 @@ function render() {
 
   const errors = [];
   if (state.snapshot.warnings?.length) {
-    errors.push(`Some agent data could not be loaded: ${state.snapshot.warnings.join(" Â· ")}`);
+    errors.push(`Some agent data could not be loaded: ${state.snapshot.warnings.join(" · ")}`);
   }
   if (state.snapshot.sessionTracking?.csvError) {
     errors.push(
@@ -1181,7 +1200,7 @@ function render() {
   }
 
   if (errors.length) {
-    showError(errors.join(" Â· "));
+    showError(errors.join(" · "));
   } else {
     hideError();
   }

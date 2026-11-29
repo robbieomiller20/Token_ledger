@@ -635,6 +635,78 @@ async function testWeeklyPreResetCheckpoint() {
   assert.match(xlsx.toString("latin1"), /xl\/worksheets\/sheet1\.xml/);
 }
 
+async function testGeminiSessionTrackingCombinesAntigravityTotals() {
+  const { tracker } = await createTracker("gemini-session");
+  const weeklyReset = "2026-11-28T00:00:00.000Z";
+
+  await tracker.recordSample({
+    sampledAt: "2026-11-20T18:00:00.000Z",
+    rateLimits: {
+      gemini: provider(
+        "gemini",
+        15,
+        "2026-11-20T22:00:00.000Z",
+        4,
+        weeklyReset,
+      ),
+    },
+    usageData: {
+      agents: {
+        antigravity: { totals: totals(1000, 1) },
+        gemini: { totals: totals(200, 0.2) },
+      },
+    },
+  });
+
+  await tracker.recordSample({
+    sampledAt: "2026-11-20T21:59:30.000Z",
+    source: "pre-reset",
+    checkpointTargets: { session: ["gemini"], weekly: [] },
+    rateLimits: {
+      gemini: provider(
+        "gemini",
+        42,
+        "2026-11-20T22:00:00.000Z",
+        9,
+        weeklyReset,
+      ),
+    },
+    usageData: {
+      agents: {
+        antigravity: { totals: totals(2500, 2.5) },
+        gemini: { totals: totals(300, 0.3) },
+      },
+    },
+  });
+
+  const result = await tracker.recordSample({
+    sampledAt: "2026-11-20T22:05:00.000Z",
+    rateLimits: {
+      gemini: provider(
+        "gemini",
+        3,
+        "2026-11-21T03:00:00.000Z",
+        10,
+        weeklyReset,
+      ),
+    },
+    usageData: {
+      agents: {
+        antigravity: { totals: totals(2700, 2.7) },
+        gemini: { totals: totals(300, 0.3) },
+      },
+    },
+  });
+
+  assert.equal(result.completedCount, 1);
+  const completed = result.completedSessions[0];
+  assert.equal(completed.provider, "gemini");
+  assert.equal(completed.fiveHourUsedPercent, 42);
+  assert.equal(completed.sevenDayUsedDuringSessionPercent, 5);
+  assert.equal(completed.usage.totalTokens, 1600);
+  assert.equal(Number(completed.usage.costUSD.toFixed(2)), 1.6);
+}
+
 async function main() {
   await testPreResetCheckpoint();
   await testAppCloseCheckpoint();
@@ -646,6 +718,7 @@ async function main() {
   await testTranscriptUsageReplacesTotalsDiff();
   await testTranscriptReaderFailureKeepsTotalsDiff();
   await testSavedActiveGetsUsageWindowStart();
+  await testGeminiSessionTrackingCombinesAntigravityTotals();
   console.log("Session tracker checkpoint tests passed.");
 }
 
