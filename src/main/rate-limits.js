@@ -455,6 +455,8 @@ async function runAntigravityModels() {
   await new Promise((resolve, reject) => {
     execFile(command, ["models"], {
       cwd: os.homedir(),
+      // Stop agy updating itself: it would replace T3 Code's managed copy.
+      env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
       windowsHide: true,
       timeout: GEMINI_RENEWAL_TIMEOUT_MS,
       maxBuffer: 256 * 1024,
