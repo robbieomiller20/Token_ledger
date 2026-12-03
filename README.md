@@ -42,6 +42,89 @@ The version is pinned so an upstream regression cannot break the dashboard
 pins also miss Codex `.jsonl.zst` history and Gemini 4 Neon pricing. See the
 `CCUSAGE_SPEC` comment in `src/main/ccusage.js` before bumping it.
 
+## Collect usage from other machines
+
+Run the headless exporter under the same OS account as the coding agents on
+each worker. It uses the same supported local logs as the desktop app, with
+embedded API price estimates. It writes daily totals by agent and model. The
+reports contain no prompts, transcripts, or sign-in tokens.
+
+On the worker, install dependencies with `npm ci --omit=dev` and run:
+
+```text
+node scripts/export-usage.js --device raspberry-pi --timezone America/Indiana/Indianapolis --watch
+```
+
+Use the desktop's IANA time zone on every worker. On the desktop, run
+`node -p "Intl.DateTimeFormat().resolvedOptions().timeZone"` to look it up.
+`--watch` scans every five minutes and retries failed writes. For a one-time
+scan, omit `--watch`. Run one exporter per device ID.
+
+On the desktop, list your workers in `~/.ai-usage/token-ledger/devices.json`:
+
+```json
+{
+  "devices": [
+    { "id": "raspberry-pi", "ssh": "rob@raspberrypi.local" },
+    "rob-laptop"
+  ]
+}
+```
+
+- For Linux and macOS workers, the `ssh` entry pulls the report from
+  `~/.ai-usage/token-ledger/export/<id>.json`. The desktop needs a working SSH
+  key and a verified `known_hosts` entry. Ledger retains the last successful
+  transfer locally for times when the worker is offline.
+- A bare ID reads `~/.ai-usage/token-ledger/incoming/<id>/usage.json` on the
+  desktop. For a Windows worker, share its incoming folder with that worker
+  and pass `--output '\\DESKTOP\TokenLedgerLaptop\usage.json'` to the exporter
+  in addition to `--device rob-laptop`. Keep this write share separate from
+  the read-only Git share.
+
+The daily charts, agent filters, totals, allowance comparison, and widget cost
+include one report per device. The dashboard marks missing reports and reports
+more than 20 minutes old. Reports retain days that disappear from a worker's
+logs and replace each day the exporter can still read. A daily snapshot cannot
+recover usage from logs that were already gone at the first scan or detect
+individual missing entries in a partly retained day. Keep each machine's logs
+local to avoid importing a copied session twice. The five-hour and seven-day
+session token totals continue to use the desktop's logs. Plan meters use the
+desktop's signed-in accounts.
+
+## Pull an LFS project from the desktop
+
+Publish Git `main` and its locally available LFS objects to a dedicated bare
+repository. The mirror must be on the same volume as the source LFS cache so
+the publisher can hard-link the objects. It updates `main` after the asset
+objects are in place. Run it again after committing new work on desktop `main`.
+
+```powershell
+.\scripts\publish-desktop-main.ps1 -Source 'C:\path\to\game' -Mirror 'C:\path\to\DesktopRepos\game.git'
+```
+
+Share the mirror's parent folder with the worker over authenticated SMB with
+read-only access. On the Windows worker, map the share to a drive such as `R:`
+and create a fresh checkout:
+
+```powershell
+$desktopRepo = 'file:///R:/game.git'
+git clone --no-local --no-checkout --single-branch --branch main $desktopRepo game
+git -C game lfs install --local --skip-smudge
+git -C game config --local lfs.url $desktopRepo
+git -C game checkout HEAD -- .
+git -C game lfs pull origin
+```
+
+For subsequent updates on `main`, run `git pull --ff-only` and `git lfs pull
+origin`. Both use the mapped desktop share. The explicit local LFS URL prevents
+a project `.lfsconfig` from routing downloads to GitHub. Code-only workers can
+skip the explicit LFS pull. Build and dependency setup remain per machine.
+
+If Git LFS leaves pointers in a Windows checkout, run
+`hydrate-lan-lfs.ps1 -GamePath . -Mirror 'R:\game.git'` from the checkout.
+It copies the desktop mirror's LFS cache and checks out the assets locally.
+The checkout must be on the commit published by the desktop mirror.
+
 Claude plan limits use the existing CLI sign-in in `~/.claude/.credentials.json`.
 No active terminal session or status-line setup is needed. Codex uses
 `~/.codex/auth.json`. Gemini uses the existing Antigravity sign-in stored in

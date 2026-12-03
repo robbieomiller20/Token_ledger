@@ -38,12 +38,12 @@ function writeFixture() {
     id: "opus",
     timestamp: "2026-10-20T10:00:00.000Z",
     model: "claude-opus-5-5",
-    // 1h cache write, plus an advisor call billed to Fable 5.1.
+    // 1h cache write, plus an advisor call billed to Fable 5.2.
     usage: usage(10, 1000, 2000, 100000, {
       cache_creation: { ephemeral_1h_input_tokens: 2000, ephemeral_5m_input_tokens: 0 },
       iterations: [
         { type: "message", input_tokens: 10, output_tokens: 1000 },
-        { type: "advisor_message", model: "claude-fable-5-1", input_tokens: 50000, output_tokens: 2000 },
+        { type: "advisor_message", model: "claude-fable-5-2", input_tokens: 50000, output_tokens: 2000 },
       ],
     }),
   });
@@ -122,7 +122,7 @@ async function testUsageBetween() {
     assert.deepEqual(window.unpricedModels, ["claude-new-model"]);
 
     const opusCost = (10 * 4 + 1000 * 20 + 2000 * 8 + 100000 * 0.2) / 1e6;
-    const fableCost = (50000 * 10 + 2000 * 50) / 1e6;
+    const fableCost = (50000 * 8 + 2000 * 40) / 1e6;
     const sonnetCost = (1_000_000 * 0.2) / 1e6;
     const haikuCost = (200000 * 0.5 + 1000 * 2.5) / 1e6;
     close(window.costUSD, opusCost + fableCost + sonnetCost + haikuCost);
@@ -148,6 +148,17 @@ async function testNoTranscriptsIsAnError() {
 }
 
 function testPricing() {
+  // Fable 5.2 standard API rates, including its discounted cache reads.
+  close(costOf("claude-fable-5-2", usage(1_000_000, 0, 0, 0)), 8);
+  close(costOf("claude-fable-5-2", usage(0, 1_000_000, 0, 0)), 40);
+  close(costOf("claude-fable-5-2", usage(0, 0, 0, 1_000_000)), 0.2);
+  close(costOf("claude-fable-5-2", usage(0, 0, 1_000_000, 0)), 10);
+  close(costOf("claude-fable-5-2", usage(0, 0, 1_000_000, 0, {
+    cache_creation: { ephemeral_1h_input_tokens: 1_000_000, ephemeral_5m_input_tokens: 0 },
+  })), 16);
+  close(costOf("claude-fable-5-2-20261109", usage(1_000_000, 1_000_000, 0, 0)), 48);
+  // Adding 5.2 must preserve 5.1's higher rates.
+  close(costOf("claude-fable-5-1", usage(1_000_000, 1_000_000, 1_000_000, 1_000_000)), 72.75);
   // Sonnet 5.5 cache reads are $0.20/MTok, not the $0.10 ccusage applies.
   close(costOf("claude-sonnet-5-5", usage(0, 0, 0, 1_000_000)), 0.2);
   // Dated snapshot ids resolve to their base model.

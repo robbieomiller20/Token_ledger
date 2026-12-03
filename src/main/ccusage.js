@@ -329,7 +329,7 @@ function ccusageDropsNullModel() {
       // Scope the probe to the claude agent so other agents' reports cannot
       // leak into it, and ask for the model breakdown it reads.
       runReport: (configDir) =>
-        runCcusage(["claude", "daily", "--breakdown"], { env: { CLAUDE_CONFIG_DIR: configDir } }),
+        runCcusage(["claude", "daily", "--breakdown", "--offline"], { env: { CLAUDE_CONFIG_DIR: configDir } }),
     }).catch(() => null);
   }
   return dropsNullModelProbe;
@@ -367,8 +367,6 @@ async function recoverSkippedUsage(aggregate, agents, warnings) {
 // the cached older days. All-time totals stay exact, which the session tracker
 // relies on. A periodic full rescan picks up anything that changed in old logs.
 const FULL_RESCAN_MS = 6 * 60 * 60 * 1000;
-let dailyCache = null;
-let inflightFetch = null;
 
 function rowDate(row) {
   return row.date || row.period || "";
@@ -381,25 +379,26 @@ function localDay(date) {
   return { dashed: `${year}-${month}-${day}`, compact: `${year}${month}${day}` };
 }
 
-async function loadDailyRows(runOptions, now = new Date()) {
+async function loadDailyRows(cache, runOptions, flags, now = new Date()) {
+  const dailyCache = cache.daily;
   if (!dailyCache || now.getTime() - dailyCache.fullScanAt >= FULL_RESCAN_MS) {
     // The first scan runs on every core so the dashboard fills quickly; later
     // full rescans happen while the PC is in use, so they stay on one thread.
     // --single-thread is documented for `claude daily` only; recheck on bumps.
-    const args = dailyCache ? ["daily", "--by-agent", "--single-thread"] : ["daily", "--by-agent"];
-    const report = await runCcusage(args, runOptions);
+    const args = dailyCache || flags.length ? ["daily", "--by-agent", "--single-thread"] : ["daily", "--by-agent"];
+    const report = await runCcusage([...args, ...flags], runOptions);
     const rows = Array.isArray(report.daily) ? report.daily : [];
-    dailyCache = {
+    cache.daily = {
       rowsByPeriod: new Map(rows.filter(rowDate).map((row) => [rowDate(row), row])),
       fullScanAt: now.getTime(),
     };
-    return [...dailyCache.rowsByPeriod.values()];
+    return [...cache.daily.rowsByPeriod.values()];
   }
 
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   const since = localDay(yesterday);
   const report = await runCcusage(
-    ["daily", "--by-agent", "--single-thread", "--since", since.compact],
+    ["daily", "--by-agent", "--single-thread", "--since", since.compact, ...flags],
     runOptions,
   );
   for (const period of [...dailyCache.rowsByPeriod.keys()]) {
@@ -432,13 +431,13 @@ function splitRowsByAgent(rows) {
   return byAgent;
 }
 
-async function collectUsageData() {
+async function collectUsageData(cache, flags) {
   const startedAt = Date.now();
   const antigravityDirs = await discoverAntigravityDataDirs();
   const runOptions = antigravityDirs.length
     ? { env: { ANTIGRAVITY_DATA_DIR: antigravityDirs.join(",") } }
     : {};
-  const rows = await loadDailyRows(runOptions);
+  const rows = await loadDailyRows(cache, runOptions, flags);
   let aggregate = normalizeReport({ daily: rows }, "all");
   const warnings = [];
   const agents = {};
@@ -461,18 +460,25 @@ async function collectUsageData() {
 
 // A refresh and the app-close checkpoint can ask at the same time; share one
 // scan rather than run two and race on the cache.
-function fetchUsageData() {
-  if (!inflightFetch) {
-    inflightFetch = collectUsageData().finally(() => {
-      inflightFetch = null;
-    });
-  }
-  return inflightFetch;
+function createUsageReader({ timeZone } = {}) {
+  const cache = { daily: null };
+  const flags = timeZone ? ["--offline", "--timezone", timeZone] : [];
+  let inflightFetch = null;
+  return function fetchUsageData() {
+    if (!inflightFetch) {
+      inflightFetch = collectUsageData(cache, flags).finally(() => {
+        inflightFetch = null;
+      });
+    }
+    return inflightFetch;
+  };
 }
 
 module.exports = {
+  createUsageReader,
   discoverAntigravityDataDirs,
-  fetchUsageData,
+  fetchUsageData: createUsageReader(),
   normalizeReport,
   parseJsonOutput,
+  sumRows,
 };

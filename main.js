@@ -2,6 +2,7 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const { app, BrowserWindow, ipcMain, shell } = require("electron");
 const { fetchUsageData } = require("./src/main/ccusage");
+const { createDeviceUsageReader } = require("./src/main/device-usage");
 const { createClaudeUsageReader } = require("./src/main/claude-transcript-usage");
 const { fetchRateLimits } = require("./src/main/rate-limits");
 const { writeSharedCost } = require("./src/main/shared-cost");
@@ -17,9 +18,11 @@ const MONTHLY_ALLOWANCE_USD = 40;
 const APP_ICON_PATH = path.join(__dirname, "assets", "token-ledger.ico");
 // Matches --bg in styles.css so the window opens in the saved theme's color.
 const THEME_BACKGROUNDS = { dark: "#0b0f14", light: "#f3f5f2" };
+const includeDeviceUsage = createDeviceUsageReader();
 
 let mainWindow;
 let latestSnapshot = null;
+let latestLocalUsage = null;
 let activeRefresh = null;
 let refreshTimer = null;
 let screenshotCaptured = false;
@@ -214,16 +217,18 @@ async function refreshUsage(
 
   activeRefresh = (async () => {
     try {
-      const [data, rateLimits] = await Promise.all([
+      const [localUsage, rateLimits] = await Promise.all([
         fetchUsageData(),
         fetchRateLimits(),
       ]);
+      latestLocalUsage = localUsage;
+      const data = await includeDeviceUsage(localUsage);
       let sessionTracking = sessionTracker?.getPublicState() || null;
       if (sessionTracker && (forceTracking || sessionTracker.isDue())) {
         try {
           sessionTracking = await sessionTracker.recordSample({
             rateLimits,
-            usageData: data,
+            usageData: localUsage,
             source: sampleSource,
             checkpointProviders,
             checkpointTargets,
@@ -288,7 +293,7 @@ async function collectShutdownCheckpoint() {
   }
 
   const sampledAt = new Date().toISOString();
-  let usageData = latestSnapshot;
+  let usageData = latestLocalUsage;
   let rateLimits = latestSnapshot?.rateLimits;
 
   try {

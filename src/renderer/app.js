@@ -1158,6 +1158,17 @@ function toggleTableRow(rowElement) {
     ?.focus();
 }
 
+function renderDeviceUsage(devices = []) {
+  const coverage = document.querySelector("#deviceUsage");
+  coverage.hidden = devices.length === 0;
+  coverage.textContent = ["Desktop", ...devices.map(({ id, status }) => {
+    if (status === "missing") return `${id} (missing)`;
+    if (status === "stale") return `${id} (saved)`;
+    return id;
+  })].join(" · ");
+  coverage.title = "Daily usage sources. Five-hour and weekly token totals use desktop logs.";
+}
+
 function render() {
   if (!state.snapshot) {
     return;
@@ -1171,6 +1182,7 @@ function render() {
   renderBalance();
   renderChart(report);
   renderTable(report);
+  renderDeviceUsage(state.snapshot.deviceUsage);
 
   elements.sourceCommand.textContent = state.snapshot.sourceCommand;
   const refreshedDate = new Date(state.snapshot.refreshedAt);

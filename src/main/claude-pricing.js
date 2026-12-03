@@ -2,9 +2,9 @@
 // usage itself instead of taking ccusage's figure.
 //
 // USD per million tokens. Anthropic's standard cache multipliers are 0.1x input
-// to read, 1.25x to write a 5m entry and 2x for a 1h entry; Fable 5.1 ($0.25)
-// and Opus 5.5 ($0.20) publish cheaper reads. If Anthropic changes a rate, edit
-// it here.
+// to read, 1.25x to write a 5m entry and 2x for a 1h entry; Fable 5.1 ($0.25),
+// Fable 5.2 ($0.20) and Opus 5.5 ($0.20) publish cheaper reads. If Anthropic
+// changes a rate, edit it here.
 function rates(input, output, overrides = {}) {
   return {
     input,
@@ -17,6 +17,7 @@ function rates(input, output, overrides = {}) {
 }
 
 const PRICING = {
+  "claude-fable-5-2": rates(8, 40, { cacheRead: 0.2 }),
   "claude-fable-5-1": rates(10, 50, { cacheRead: 0.25 }),
   "claude-fable-5": rates(10, 50),
   "claude-mythos-5-1": rates(10, 50, { cacheRead: 0.25 }),
